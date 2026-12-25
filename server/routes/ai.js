@@ -1,10 +1,9 @@
 import { Router } from 'express';
-import dns from 'node:dns/promises';
-import net from 'node:net';
 import { createHash } from 'node:crypto';
 import { getProvider } from '../ai/provider.js';
 import { tasks, SYSTEM } from '../ai/prompts.js';
 import { fixFullName } from '../ai/fixName.js';
+import { safeFetch } from '../net/safeFetch.js';
 
 const router = Router();
 
@@ -131,25 +130,10 @@ for (const [path, { task, require }] of Object.entries(ENDPOINTS)) {
 // Fetch a job listing URL and return its readable text (public hosts only).
 router.post('/fetch-job', async (req, res) => {
   try {
-    let url = new URL(String(req.body?.url || ''));
-    let r;
-    // Follow redirects manually so every hop is checked against private addresses.
-    for (let hop = 0; hop < 4; hop++) {
-      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Only http(s) links are supported.');
-      const { address } = await dns.lookup(url.hostname);
-      if (isPrivate(address)) throw new Error('That address is not allowed.');
-      r = await fetch(url, {
-        redirect: 'manual',
-        signal: AbortSignal.timeout(12000),
-        headers: { 'User-Agent': 'Mozilla/5.0 (HireReady job reader)', Accept: 'text/html' },
-      });
-      const loc = r.status >= 300 && r.status < 400 && r.headers.get('location');
-      if (!loc) break;
-      url = new URL(loc, url);
-    }
-    if (!r.ok) throw new Error(`The page returned ${r.status}. Paste the job description instead.`);
-    if (!/text\/html|text\/plain/i.test(r.headers.get('content-type') || '')) throw new Error('That link is not a web page. Paste the job description instead.');
-    const html = await readCapped(r, 1_000_000);
+    const r = await safeFetch(String(req.body?.url || ''));
+    if (r.status < 200 || r.status > 299) throw new Error(`The page returned ${r.status}. Paste the job description instead.`);
+    if (!/text\/html|text\/plain/i.test(r.headers['content-type'] || '')) throw new Error('That link is not a web page. Paste the job description instead.');
+    const html = r.body;
     const text = html
       .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, ' ')
       .replace(/<(br|\/p|\/li|\/h\d|\/div)>/gi, '\n')
@@ -162,26 +146,5 @@ router.post('/fetch-job', async (req, res) => {
     res.status(400).json({ error: err.message || 'Could not fetch that link.' });
   }
 });
-
-// Reads at most `max` bytes so a huge page can't exhaust server memory.
-async function readCapped(r, max) {
-  const reader = r.body.getReader();
-  const chunks = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    chunks.push(value);
-    if (size >= max) { reader.cancel().catch(() => {}); break; }
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-function isPrivate(ip) {
-  if (net.isIPv6(ip)) return ip === '::1' || /^f[cd]/i.test(ip) || /^fe80/i.test(ip) || ip.startsWith('::ffff:127.');
-  const [a, b] = ip.split('.').map(Number);
-  return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
-}
 
 export default router;

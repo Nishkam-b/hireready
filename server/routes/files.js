@@ -4,6 +4,7 @@ import mammoth from 'mammoth';
 import { createRequire } from 'node:module';
 import { buildDocx } from '../export/docx.js';
 import { buildPdf } from '../export/pdf.js';
+import { assertSafeZip } from '../net/zipGuard.js';
 
 const require = createRequire(import.meta.url);
 // Import the library file directly (the package index runs debug code).
@@ -40,8 +41,10 @@ router.post('/extract', (req, res) => {
       }
       let text = '';
       if (name.endsWith('.pdf')) text = (await pdfParse(req.file.buffer)).text;
-      else if (name.endsWith('.docx')) text = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
-      else text = req.file.buffer.toString('utf8');
+      else if (name.endsWith('.docx')) {
+        assertSafeZip(buf);
+        text = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
+      } else text = req.file.buffer.toString('utf8');
       text = text.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
       if (text.length < 40) {
         return res.status(422).json({ error: 'No readable text found. If this is a scanned/image PDF, ATS systems may not read it either — try a text-based file.' });
